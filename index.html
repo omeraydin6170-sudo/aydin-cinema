@@ -323,6 +323,25 @@
         }
         .poster-remove-btn .icon { width: 13px; height: 13px; }
         .poster-remove-btn:hover { opacity: 1; background: var(--hot, #ff5d5d); transform: scale(1.08); }
+        .poster-add-btn {
+            position: absolute; top: 8px; right: 8px; z-index: 3;
+            width: 26px; height: 26px; border-radius: 50%; border: none; padding: 0;
+            background: rgba(255,183,3,0.92); color: #14110a; font-weight: 800; font-size: 1.05rem; line-height: 1;
+            display: flex; align-items: center; justify-content: center; cursor: pointer;
+            opacity: 0.9; transition: opacity .15s, transform .15s;
+        }
+        .poster-add-btn:hover { opacity: 1; transform: scale(1.1); }
+        .poster-add-btn.done { background: #2e7d32; color: #fff; }
+        .btn-watchlist {
+            padding: 12px 16px; min-height: 46px; background: var(--panel-raised); color: var(--ink); font-weight: 700;
+            font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; border: 1px solid var(--line); white-space: nowrap;
+        }
+        .btn-watchlist:hover { background: var(--marquee); color: #14110a; border-color: var(--marquee); }
+        .watch-toast {
+            position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); z-index: 9999;
+            background: rgba(20,20,26,0.96); color: #fff; padding: 10px 16px; border-radius: 10px;
+            border: 1px solid var(--marquee-dim, #6b5200); font-size: 0.82rem; box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+        }
 
         /* ===== RECOMMENDATIONS (Watchmode) ===== */
         .recommend-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; align-items: center; }
@@ -563,6 +582,16 @@
                 await setDoc(doc(db, "users", uid), { history: historyArray }, { merge: true });
             },
 
+            // İzlenecekler listesi (geçmişten ayrı alan: watchlist).
+            loadWatchlist: async (uid) => {
+                const snap = await getDoc(doc(db, "users", uid));
+                if (snap.exists() && Array.isArray(snap.data().watchlist)) return snap.data().watchlist;
+                return null;
+            },
+            saveWatchlist: async (uid, listArray) => {
+                await setDoc(doc(db, "users", uid), { watchlist: listArray }, { merge: true });
+            },
+
             // Oturum durumu değiştiğinde (giriş/çıkış/sayfa yenileme) çalışacak callback'i kaydeder.
             onAuthChange: (callback) => {
                 if (!firebaseReady) { callback(null); return; }
@@ -610,6 +639,7 @@
             </button>
             <div class="nav-tabs">
                 <button class="nav-tab active" id="navHomeTab" onclick="scrollToSection('heroSection')">Ana Sayfa</button>
+                <button class="nav-tab" id="navWatchTab" onclick="scrollToSection('watchlistSection')">İzlenecekler</button>
                 <button class="nav-tab" id="navHistoryTab" onclick="scrollToSection('historySection')">Geçmiş</button>
                 <button class="nav-tab" id="navRecommendTab" onclick="scrollToSection('recommendSection')">Öneriler</button>
             </div>
@@ -694,6 +724,19 @@
                 </div>
 
                 <button class="btn-play" onclick="loadMedia()"><svg class="icon"><use href="#ic-play"/></svg>İzle</button>
+                <button class="btn-watchlist" type="button" onclick="addCurrentToWatchlist()">+ Listeme Ekle</button>
+            </div>
+        </section>
+
+        <!-- ================= WATCHLIST ================= -->
+        <section class="section" id="watchlistSection">
+            <div class="section-head">
+                <h2><span class="bar"></span>İzlenecekler</h2>
+            </div>
+            <div class="carousel-wrap">
+                <button class="carousel-arrow left" onclick="scrollCarousel(-1, 'watchTrack')" aria-label="Sola kaydır"><svg class="icon"><use href="#ic-chev-l"/></svg></button>
+                <div class="carousel-track" id="watchTrack"></div>
+                <button class="carousel-arrow right" onclick="scrollCarousel(1, 'watchTrack')" aria-label="Sağa kaydır"><svg class="icon"><use href="#ic-chev-r"/></svg></button>
             </div>
         </section>
 
@@ -820,6 +863,7 @@
         }
         function setActiveNav(id) {
             document.getElementById('navHomeTab').classList.toggle('active', id === 'heroSection');
+            document.getElementById('navWatchTab').classList.toggle('active', id === 'watchlistSection');
             document.getElementById('navHistoryTab').classList.toggle('active', id === 'historySection');
             document.getElementById('navRecommendTab').classList.toggle('active', id === 'recommendSection');
             document.getElementById('bnHome').classList.toggle('active', id === 'heroSection');
@@ -834,6 +878,8 @@
                 entries.forEach(en => { if (en.isIntersecting) setActiveNav(en.target.id); });
             }, { rootMargin: '-40% 0px -55% 0px', threshold: 0 });
             io.observe(hero); io.observe(hist); io.observe(rec);
+            const wl = document.getElementById('watchlistSection');
+            if (wl) io.observe(wl);
         })();
 
         function openOverlay(id) {
@@ -853,8 +899,8 @@
             }
         });
 
-        function scrollCarousel(dir) {
-            const track = document.getElementById('historyTrack');
+        function scrollCarousel(dir, trackId) {
+            const track = document.getElementById(trackId || 'historyTrack');
             track.scrollBy({ left: dir * (track.clientWidth * 0.8), behavior: 'smooth' });
         }
 
@@ -1006,6 +1052,7 @@
                         await window.firebaseBridge.saveHistory(currentUser.uid, localHistory);
                     }
                 }
+                await pullWatchlistFromCloud();
             } catch (err) {
                 console.error('Bulut geçmişi alınamadı:', err);
             }
@@ -1027,6 +1074,7 @@
 
         window.onload = function() {
             renderHistory();
+            reconcileWatchlistWithHistory();
             setupApiKeyHint();
             renderAccountPanel();
             updateAccountNavIcon();
@@ -1310,6 +1358,179 @@
             return poster;
         }
 
+        /* ================= İZLENECEKLER ================= */
+        const WATCHLIST_KEY = 'cinemaWatchlist';
+        let watchSyncBusy = false;
+        const watchPosterTried = new Set();
+
+        function getWatchlist() {
+            try { return JSON.parse(localStorage.getItem(WATCHLIST_KEY)) || []; } catch (e) { return []; }
+        }
+        function setWatchlist(list) {
+            localStorage.setItem(WATCHLIST_KEY, JSON.stringify(list));
+            renderWatchlist();
+            syncWatchlistToCloud();
+        }
+        async function syncWatchlistToCloud() {
+            if (!currentUser || !window.firebaseBridge || !window.firebaseBridge.saveWatchlist || watchSyncBusy) return;
+            watchSyncBusy = true;
+            try {
+                await window.firebaseBridge.saveWatchlist(currentUser.uid, getWatchlist());
+            } catch (err) {
+                console.error('İzlenecekler senkronu başarısız:', err);
+            } finally {
+                watchSyncBusy = false;
+            }
+        }
+        async function pullWatchlistFromCloud() {
+            if (!currentUser || !window.firebaseBridge || !window.firebaseBridge.loadWatchlist) return;
+            const cloud = await window.firebaseBridge.loadWatchlist(currentUser.uid);
+            if (cloud) {
+                localStorage.setItem(WATCHLIST_KEY, JSON.stringify(cloud));
+                renderWatchlist();
+            }
+            reconcileWatchlistWithHistory();
+            if (!cloud && getWatchlist().length) await syncWatchlistToCloud();
+        }
+        // Geçmişte olan (izlenmeye başlanmış) her şey izlenecekler listesinden düşer.
+        function reconcileWatchlistWithHistory() {
+            const history = JSON.parse(localStorage.getItem('cinemaHistory')) || [];
+            const list = getWatchlist();
+            const next = list.filter(w => !history.some(h => h.id === w.id && h.type === w.type));
+            if (next.length !== list.length) setWatchlist(next); else renderWatchlist();
+        }
+        function dropFromWatchlistIfWatched(id, type) {
+            const list = getWatchlist();
+            const next = list.filter(w => !(w.id === id && w.type === type));
+            if (next.length !== list.length) setWatchlist(next);
+        }
+        function showWatchToast(msg) {
+            const t = document.createElement('div');
+            t.className = 'watch-toast';
+            t.textContent = msg;
+            document.body.appendChild(t);
+            setTimeout(() => t.remove(), 2200);
+        }
+        async function addToWatchlist(entry) {
+            const id = (entry.id || '').trim();
+            const type = entry.type === 'tv' ? 'tv' : 'movie';
+            if (!id) { showWatchToast('Önce bir içerik seçin (IMDb ID gerekli)'); return false; }
+            const history = JSON.parse(localStorage.getItem('cinemaHistory')) || [];
+            if (history.some(h => h.id === id && h.type === type)) { showWatchToast('Bu içerik zaten izleme geçmişinde'); return false; }
+            const list = getWatchlist();
+            if (list.some(w => w.id === id && w.type === type)) { showWatchToast('Bu içerik zaten listede'); return false; }
+            list.unshift({
+                name: (entry.name || '').trim() || 'İsimsiz İçerik', type, id,
+                poster: entry.poster || '', added: new Date().toLocaleString('tr-TR')
+            });
+            setWatchlist(list.slice(0, 100));
+            showWatchToast('İzlenecekler listesine eklendi');
+            return true;
+        }
+        async function addCurrentToWatchlist() {
+            await addToWatchlist({
+                name: document.getElementById('mName').value,
+                type: document.getElementById('mType').value,
+                id: document.getElementById('mId').value,
+                poster: document.getElementById('mPoster').value
+            });
+        }
+        async function watchFromSearch(btn, entry) {
+            const ok = await addToWatchlist(entry);
+            if (ok) btn.textContent = '✓ Eklendi';
+        }
+        function removeWatchItem(idx) {
+            const list = getWatchlist();
+            const item = list[idx];
+            if (!item) return;
+            if (!confirm(`"${item.name}" izlenecekler listesinden kaldırılsın mı?`)) return;
+            list.splice(idx, 1);
+            setWatchlist(list);
+        }
+        function renderWatchlist() {
+            const track = document.getElementById('watchTrack');
+            if (!track) return;
+            const list = getWatchlist();
+            if (!list.length) {
+                track.innerHTML = `
+                    <div class="empty-state" style="width:100%;">
+                        <svg class="icon"><use href="#ic-film"/></svg>
+                        <strong>İzlenecek bir şey eklemediniz</strong>
+                        <span>Arama sonuçlarından, önerilerden ya da "Listeme Ekle" düğmesiyle film ve dizi ekleyin.</span>
+                    </div>`;
+                return;
+            }
+            track.innerHTML = list.map((item, idx) => {
+                const isTv = item.type === 'tv';
+                const posterInner = item.poster
+                    ? `<img src="${escapeHtml(item.poster)}" alt="" loading="lazy">`
+                    : `<div class="poster-placeholder"><svg class="icon"><use href="#ic-film"/></svg></div>`;
+                const meta = 'Eklendi ' + (item.added || '').split(' ')[0];
+                return `
+                    <div class="poster-card" data-watch="${idx}" tabindex="0" role="button" aria-label="${escapeHtml(item.name)}">
+                        <button type="button" class="poster-remove-btn" data-remove-watch="${idx}" aria-label="Listeden kaldır" title="Listeden kaldır">
+                            <svg class="icon"><use href="#ic-trash"/></svg>
+                        </button>
+                        <div class="poster-img-wrap">
+                            ${posterInner}
+                            <span class="poster-badge ${isTv ? 'tv' : 'movie'}">${isTv ? 'DİZİ' : 'FİLM'}</span>
+                            <div class="poster-play"><svg class="icon"><use href="#ic-play"/></svg></div>
+                            <div class="poster-overlay">
+                                <div class="poster-title">${escapeHtml(item.name)}</div>
+                                <div class="poster-meta">${escapeHtml(meta)}</div>
+                            </div>
+                        </div>
+                    </div>`;
+            }).join('');
+
+            track.querySelectorAll('.poster-remove-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    removeWatchItem(parseInt(btn.dataset.removeWatch, 10));
+                });
+            });
+            track.querySelectorAll('.poster-card').forEach(card => {
+                const item = list[parseInt(card.dataset.watch, 10)];
+                const activate = () => {
+                    document.getElementById('mName').value = item.name;
+                    document.getElementById('mType').value = item.type;
+                    document.getElementById('mId').value = item.id;
+                    document.getElementById('mPoster').value = item.poster || '';
+                    if (item.type === 'tv') {
+                        document.getElementById('season').value = 1;
+                        document.getElementById('episode').value = 1;
+                    }
+                    updateUI();
+                    scrollToSection('heroSection');
+                };
+                card.addEventListener('click', activate);
+                card.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } });
+            });
+
+            // Afişi olmayanlar için arka planda bir kez dene.
+            list.forEach(item => {
+                if (item.poster || watchPosterTried.has(item.id)) return;
+                watchPosterTried.add(item.id);
+                fetchPosterForId(item.id).then(p => {
+                    if (!p) return;
+                    const cur = getWatchlist();
+                    const w = cur.find(x => x.id === item.id && x.type === item.type);
+                    if (w && !w.poster) { w.poster = p; setWatchlist(cur); }
+                }).catch(() => {});
+            });
+        }
+
+        // APK (indirme özelliği) o an oynatılan içeriği buradan okur.
+        window.__acNowPlaying = function () {
+            if (!loadedMedia) return '';
+            const titleEl = document.getElementById('playerInfoTitle');
+            return JSON.stringify({
+                name: titleEl ? titleEl.textContent.trim() : '',
+                type: loadedMedia.type, id: loadedMedia.id,
+                s: loadedMedia.s, e: loadedMedia.e
+            });
+        };
+
         /* ================= GEÇMİŞ ================= */
         function saveToHistory(item) {
             let history = JSON.parse(localStorage.getItem('cinemaHistory')) || [];
@@ -1342,6 +1563,7 @@
             localStorage.setItem('cinemaHistory', JSON.stringify(history.slice(0, 20)));
             renderHistory();
             syncHistoryToCloud();
+            dropFromWatchlistIfWatched(item.id, item.type);
         }
 
         function posterCardMarkup(item, groupIdx) {
@@ -1560,6 +1782,7 @@
                     <div class="imdb-result-actions">
                         <button class="imdb-mini-btn" data-action="use">Kullan</button>
                         <button class="imdb-mini-btn" data-action="copy">Kopyala</button>
+                        <button class="imdb-mini-btn" data-action="watch">+ Liste</button>
                     </div>
                 `;
                 item.querySelector('[data-action="use"]').onclick = () => {
@@ -1572,6 +1795,7 @@
                     scrollToSection('heroSection');
                 };
                 item.querySelector('[data-action="copy"]').onclick = (evt) => copyToClipboard(r.imdbID, evt.target);
+                item.querySelector('[data-action="watch"]').onclick = (evt) => watchFromSearch(evt.target, { name: r.Title, type: isTv ? 'tv' : 'movie', id: r.imdbID, poster });
                 resultsBox.appendChild(item);
             });
         }
@@ -1715,6 +1939,7 @@
                     <div class="imdb-result-actions">
                         <button class="imdb-mini-btn" data-action="use">Kullan</button>
                         <button class="imdb-mini-btn" data-action="copy">Kopyala</button>
+                        <button class="imdb-mini-btn" data-action="watch">+ Liste</button>
                     </div>
                 `;
                 item.querySelector('[data-action="use"]').onclick = () => {
@@ -1727,6 +1952,7 @@
                     scrollToSection('heroSection');
                 };
                 item.querySelector('[data-action="copy"]').onclick = (evt) => copyToClipboard(t.id, evt.target);
+                item.querySelector('[data-action="watch"]').onclick = (evt) => watchFromSearch(evt.target, { name: t.l, type: isTv ? 'tv' : 'movie', id: t.id, poster });
                 resultsBox.appendChild(item);
             });
         }
@@ -1746,6 +1972,7 @@
                     <div class="imdb-result-actions">
                         <button class="imdb-mini-btn" data-action="use">Kullan</button>
                         <button class="imdb-mini-btn" data-action="copy">Kopyala</button>
+                        <button class="imdb-mini-btn" data-action="watch">+ Liste</button>
                     </div>
                 `;
                 item.querySelector('[data-action="use"]').onclick = () => {
@@ -1757,6 +1984,7 @@
                     scrollToSection('heroSection');
                 };
                 item.querySelector('[data-action="copy"]').onclick = (evt) => copyToClipboard(r.id, evt.target);
+                item.querySelector('[data-action="watch"]').onclick = (evt) => watchFromSearch(evt.target, { name: r.title, type: document.getElementById('mType').value, id: r.id, poster: '' });
                 resultsBox.appendChild(item);
             });
         }
@@ -1974,6 +2202,7 @@
             const year = item.year ? item.year : '';
             return `
                 <div class="poster-card" data-wm-id="${item.id}" data-imdb-id="${item.imdb_id || ''}" data-title="${escapeHtml(item.title || '')}" data-type="${isTv ? 'tv' : 'movie'}" tabindex="0" role="button" aria-label="${escapeHtml(item.title || '')}">
+                    <button type="button" class="poster-add-btn" title="İzlenecekler listesine ekle" aria-label="İzlenecekler listesine ekle">+</button>
                     <div class="poster-img-wrap">
                         <div class="poster-placeholder"><svg class="icon"><use href="#ic-film"/></svg></div>
                         <span class="poster-badge ${isTv ? 'tv' : 'movie'}">${isTv ? 'DİZİ' : 'FİLM'}</span>
@@ -2232,6 +2461,27 @@
                     document.getElementById('mPoster').value = '';
                     updateUI();
                     scrollToSection('heroSection');
+                };
+
+                const addBtn = card.querySelector('.poster-add-btn');
+                if (addBtn) addBtn.onclick = async (e) => {
+                    e.stopPropagation();
+                    if (addBtn.dataset.busy === '1') return;
+                    addBtn.dataset.busy = '1';
+                    try {
+                        const isTv = card.dataset.type === 'tv';
+                        let imdbId = item.imdb_id || '';
+                        if (!imdbId) {
+                            const match = await resolveImdbMatchByTitle(item.title || '', item.year, isTv);
+                            imdbId = match.id || '';
+                        }
+                        if (!imdbId) { showWatchToast('Bu içerik için IMDb ID bulunamadı'); return; }
+                        const img = card.querySelector('.poster-img-wrap img');
+                        const ok = await addToWatchlist({ name: item.title || '', type: isTv ? 'tv' : 'movie', id: imdbId, poster: img ? img.src : '' });
+                        if (ok) { addBtn.textContent = '✓'; addBtn.classList.add('done'); }
+                    } finally {
+                        addBtn.dataset.busy = '0';
+                    }
                 };
 
                 const wrap = card.querySelector('.poster-img-wrap');
